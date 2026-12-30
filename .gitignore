@@ -1,6 +1,5 @@
 # macOS
 .DS_Store
 
-# Real server settings. Only the example files belong in Git.
+# Real server settings. Only config.example.sh belongs in Git.
 /config.sh
-/projects/

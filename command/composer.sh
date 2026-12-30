@@ -9,9 +9,8 @@ composer_install() {
         cp -a --reflink=auto "$APP_PATH/vendor/." "$release/vendor/"
     fi
     (
-        cd "$release" || exit 1
-        # Run it with this project's PHP, not the server's default version.
-        "$PHP_BIN" "$(command -v composer)" install --no-dev --prefer-dist --optimize-autoloader \
+        cd "$release"
+        composer install --no-dev --prefer-dist --optimize-autoloader \
             --no-interaction --no-progress
     )
 }

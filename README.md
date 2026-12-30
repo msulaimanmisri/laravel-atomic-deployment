@@ -81,7 +81,7 @@ to log in as `root` or as `deploy`.
 
 | Path | What it is |
 |---|---|
-| `~/bash-atomic-deploy` | The download of this repository, used to install and update |
+| `~/laravel-atomic-deployment` | The download of this repository, used to install and update |
 | `/var/www/portal` | Your Laravel project |
 | `/usr/local/bin/atomic-deploy/config.sh` | Default settings for all projects |
 | `/usr/local/bin/atomic-deploy/projects/portal.sh` | Settings for `portal` only |
@@ -105,11 +105,10 @@ this repository into your home folder on the server:
 
 ```bash
 sudo apt update && sudo apt install git
-git clone https://github.com/<owner>/<repository>.git ~/bash-atomic-deploy
+git clone https://github.com/msulaimanmisri/laravel-atomic-deployment.git ~/laravel-atomic-deployment
 ```
 
-Copy the real address from the green **Code** button on this repository's GitHub page.
-Keep `~/bash-atomic-deploy` at the end: later steps use that folder.
+The files are now in `~/laravel-atomic-deployment`. Later steps use that folder.
 
 This only downloads the files. The commands are installed in A5.
 
@@ -162,7 +161,7 @@ sudo systemctl restart php8.5-fpm
 `main` is the branch you want to deploy. This creates the `deploy:main` command.
 
 ```bash
-sudo bash ~/bash-atomic-deploy/install.sh main
+sudo bash ~/laravel-atomic-deployment/install.sh main
 ```
 
 To deploy other branches too, list them all: `install.sh main staging` also creates
@@ -402,8 +401,8 @@ On the server, download the latest version and run the installer again with the 
 branches as in A5. Your `config.sh` and the files in `projects/` are kept.
 
 ```bash
-git -C ~/bash-atomic-deploy pull
-sudo bash ~/bash-atomic-deploy/install.sh main
+git -C ~/laravel-atomic-deployment pull
+sudo bash ~/laravel-atomic-deployment/install.sh main
 ```
 
 ## Common errors
@@ -434,10 +433,29 @@ sudo bash ~/bash-atomic-deploy/install.sh main
 - **Two projects can be deployed at the same time**, as the lock is per project.
   On a server with little memory, deploy them one after the other.
 
-## Undo the conversion
+## Stop using atomic-deploy
 
-Only if you want to stop using atomic-deploy for a project. Run this on the server.
-`v<date>` is the release you want to keep; `deploy:list --project=portal` shows the names.
+There is no command for this; follow the steps on the server. The project goes back
+to a normal folder, with one copy of the code:
+
+```
+Before                                  After
+/var/www/portal/                        /var/www/portal/
+├── current -> releases/v30122026_2     ├── .env          real file again
+├── releases/                           ├── storage/      real folder again
+│   ├── v30122026/                      ├── app/, public/, vendor/ ...
+│   └── v30122026_2/                    └── .git/         created in step 3
+├── shared/
+│   ├── .env
+│   └── storage/
+└── .deploy/
+```
+
+The site is unavailable between steps 1 and 2, so pick a quiet time and back up
+first (B2). The database is not touched.
+
+**1. Turn the project back into a normal folder.** Replace `v<date>` with the release
+to keep, normally the live one. `deploy:list --project=portal` shows the names.
 
 ```bash
 cd /var/www
@@ -448,16 +466,58 @@ sudo unlink portal/storage
 sudo mv portal_atomic/shared/.env portal_atomic/shared/storage portal/
 ```
 
-Do the same for anything else in `SHARED_PATHS`. Then restore the old Nginx,
-Supervisor and cron paths, and rebuild what remembers the release path:
+Do the same for anything else in `SHARED_PATHS`: unlink it, then move the real one back.
+
+**2. Restore the old paths.** Remove `/current` from the paths you changed in B6
+(Nginx, Supervisor, cron). Then remove the cached config first, as it still holds the
+release path, and rebuild the storage link:
 
 ```bash
 cd /var/www/portal
+sudo unlink bootstrap/cache/config.php
 sudo unlink public/storage
 sudo -u deploy php artisan storage:link
-sudo -u deploy php artisan config:clear
 sudo -u deploy php artisan route:clear
-sudo systemctl reload php8.5-fpm nginx
+sudo nginx -t && sudo systemctl reload php8.5-fpm nginx
 ```
 
-Keep `portal_atomic` until the site is confirmed working.
+Open the site and check it, including uploaded files. Restart the queue workers if
+the project has any.
+
+**3. Make it a Git checkout again.** Releases have no `.git` folder. Skip this if
+`/var/www/portal/.git` exists. Use the address from `REPO_URL` (B4), and `main` or
+the branch you deploy.
+
+```bash
+cd /var/www/portal
+sudo -u deploy -H git init -b main
+sudo -u deploy -H git remote add origin git@github-portal:your-org/portal.git
+sudo -u deploy -H git fetch origin
+sudo -u deploy -H git reset "$(cut -d' ' -f2 REVISION)"
+sudo -u deploy -H git branch -u origin/main
+sudo unlink REVISION
+```
+
+From now on, update the project with `sudo -u deploy -H git pull` in that folder.
+
+**4. Clean up.** Only when the site has been confirmed working. This permanently
+deletes the other releases of `portal`:
+
+```bash
+sudo rm -r /var/www/portal_atomic
+sudo unlink /usr/local/bin/atomic-deploy/projects/portal.sh
+```
+
+**5. Remove the tool itself.** Only when **no project** on the server uses it anymore.
+Also unlink `deploy:<branch>` for every other branch you installed.
+
+```bash
+sudo unlink /usr/local/bin/deploy:main
+sudo unlink /usr/local/bin/deploy:init
+sudo unlink /usr/local/bin/deploy:list
+sudo unlink /usr/local/bin/deploy:rollback
+sudo rm -r /usr/local/bin/atomic-deploy
+sudo unlink /etc/sudoers.d/atomic-deploy
+```
+
+Keep the `deploy` user: it still owns the project files and has the GitHub key.

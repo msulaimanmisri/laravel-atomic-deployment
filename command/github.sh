@@ -1,6 +1,6 @@
 # Git: works the same for GitHub and Bitbucket.
 #
-# One bare copy of the repository is kept in <project>/.deploy/repo.git.
+# One bare copy of the repository is kept in website_shared/repo.git.
 # Each deploy fetches only the new commits, then exports a clean folder.
 
 fetch_branch() {

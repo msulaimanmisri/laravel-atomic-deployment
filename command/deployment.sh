@@ -4,28 +4,33 @@ BAD_MARK=".rolled-back"       # put in a release we rolled back from
 NEW_RELEASE=""
 SWITCHED=false
 
-# Release names, oldest first. Only exact matches count, so any other
-# folder in releases/ is never touched.
+# Release names, oldest first. Only exact matches count, so
+# website_shared or website_vue are never touched.
 #
 # Names use day-month-year (29122026), which does not sort by time: 01012027
 # would come before 31122026. So sort on year-month-day, then the suffix.
 releases() {
-    local path name day
-    for path in "$RELEASES_DIR"/v*; do
+    local path name day format
+    for path in "${APP_PATH}_v"*; do
         name="${path##*/}"
         [[ -d "$path" && ! -L "$path" ]] || continue
-        [[ "$name" =~ ^v([0-9]{2})([0-9]{2})([0-9]{4})(_([0-9]+))?$ ]] || continue
-        day="${BASH_REMATCH[3]}${BASH_REMATCH[2]}${BASH_REMATCH[1]}"
-        printf '%s %s %s\n' "$day" "${BASH_REMATCH[5]:-1}" "$name"
-    done | sort -k1,1n -k2,2n | cut -d' ' -f3
+        [[ "${name#"${SITE_NAME}_v"}" =~ ^([0-9]{2})([0-9]{2})([0-9]{4})(_([0-9]+))?$ ]] || continue
+        day="${BASH_REMATCH[3]}${BASH_REMATCH[2]}${BASH_REMATCH[1]}"; format=1
+        # Folders from the first version of this tool are year-month-day
+        # (20261229). Read as day-month-year their month would be 26.
+        if (( 10#${BASH_REMATCH[2]} > 12 )); then
+            day="${BASH_REMATCH[1]}${BASH_REMATCH[2]}${BASH_REMATCH[3]}"; format=0
+        fi
+        printf '%s %s %s %s\n' "$day" "$format" "${BASH_REMATCH[5]:-1}" "$name"
+    done | sort -k1,1n -k2,2n -k3,3n | cut -d' ' -f4
 }
 
 live_release() { basename -- "$(readlink -- "$APP_PATH")"; }
 
-# v29122026, then v29122026_2, _3 ...
+# website_v29122026, then website_v29122026_2, _3 ...
 next_release_name() {
     local base last
-    base="v$(date +%d%m%Y)"
+    base="${SITE_NAME}_v$(date +%d%m%Y)"
     last="$(releases | awk -v b="$base" '$0 == b || index($0, b "_") == 1' | tail -n 1)"
     if [[ -z "$last" ]]; then
         echo "$base"
@@ -51,7 +56,7 @@ link_shared() {
 switch_to() {
     local name="$1"
     rm -f -- "${APP_PATH:?}.next"
-    ln -s -- "releases/$name" "$APP_PATH.next"
+    ln -s -- "$SITE_DIR/$name" "$APP_PATH.next"
     mv -Tf -- "$APP_PATH.next" "$APP_PATH"
 }
 
@@ -87,14 +92,14 @@ prune_releases() {
     while read -r name; do
         count=$(( count + 1 ))
         [[ "$name" == "$live" ]] && continue
-        if [[ -e "$RELEASES_DIR/$name/$BAD_MARK" ]]; then bad+=("$name"); else good+=("$name"); fi
+        if [[ -e "$SITE_DIR/$name/$BAD_MARK" ]]; then bad+=("$name"); else good+=("$name"); fi
     done < <(releases)
 
     excess=$(( count - KEEP_RELEASES ))
     for name in "${bad[@]}" "${good[@]}"; do
         (( excess > 0 )) || break
         info "Deleting $name"
-        rm -rf -- "${RELEASES_DIR:?}/${name:?}" || warn "Could not fully delete $name."
+        rm -rf -- "${SITE_DIR:?}/${name:?}" || warn "Could not fully delete $name."
         excess=$(( excess - 1 ))
     done
 }
@@ -105,7 +110,7 @@ cleanup_failed_build() {
     if [[ "$status" -ne 0 && -n "$NEW_RELEASE" && "$SWITCHED" == false ]]; then
         printf '\nDEPLOY FAILED at: %s\n' "$CURRENT_STEP" >&2
         printf 'The live site was not switched. Still on: %s\n' "$(live_release)" >&2
-        rm -rf -- "${RELEASES_DIR:?}/${NEW_RELEASE:?}"
+        rm -rf -- "${SITE_DIR:?}/${NEW_RELEASE:?}"
         record "FAILED $NEW_RELEASE at: $CURRENT_STEP"
     fi
 }
@@ -114,19 +119,18 @@ deploy_branch() {
     local branch="$1" previous release
     [[ "$KEEP_RELEASES" =~ ^[0-9]+$ && "$KEEP_RELEASES" -ge 2 ]] \
         || die "KEEP_RELEASES must be 2 or more, or there is nothing to roll back to."
-    require_commands git composer "$PHP_BIN" setfacl curl flock
-    if [[ -n "$NPM_BUILD_SCRIPT" ]]; then require_commands node npm; fi
+    require_commands git composer node npm "$PHP_BIN" setfacl curl flock
     require_initialised
     take_lock
     previous="$(live_release)"
 
-    step "Fetching $branch for $PROJECT"
+    step "Fetching $branch"
     fetch_branch "$branch"
 
     trap cleanup_failed_build EXIT
     trap 'exit 130' INT TERM HUP
     NEW_RELEASE="$(next_release_name)"
-    release="$RELEASES_DIR/$NEW_RELEASE"
+    release="$SITE_DIR/$NEW_RELEASE"
 
     step "Creating $NEW_RELEASE"
     mkdir -- "$release"
@@ -138,7 +142,7 @@ deploy_branch() {
     step "Laravel caches";        laravel_prepare "$release"
     step "Database migrations";   laravel_migrate "$release"
 
-    step "Switching $PROJECT: $previous -> $NEW_RELEASE"
+    step "Switching $previous -> $NEW_RELEASE"
     SWITCHED=true
     switch_to "$NEW_RELEASE"
     reload_services
@@ -158,7 +162,7 @@ deploy_branch() {
     step "Cleaning up old releases (keeping $KEEP_RELEASES)"
     prune_releases
 
-    printf '\nDONE. Live release of %s: %s\n' "$PROJECT" "$NEW_RELEASE"
+    printf '\nDONE. Live release: %s\n' "$NEW_RELEASE"
 }
 
 rollback_release() {
@@ -169,28 +173,28 @@ rollback_release() {
     live="$(live_release)"
 
     if [[ -n "$wanted" ]]; then
-        # Accept "29122026_2" or "v29122026_2".
-        wanted="v${wanted#v}"
+        # Accept "29122026_2", "v29122026_2" or the full folder name.
+        wanted="${wanted#"${SITE_NAME}_"}"; wanted="${SITE_NAME}_v${wanted#v}"
         while read -r name; do
             if [[ "$name" == "$wanted" ]]; then target="$name"; fi
         done < <(releases)
-        [[ -n "$target" ]] || die "No such release: $wanted (see deploy:list --project=$PROJECT)"
+        [[ -n "$target" ]] || die "No such release: $wanted (see deploy:list)"
         [[ "$target" != "$live" ]] || die "$target is already live."
     else
         # Newest release older than the live one that was not itself bad.
         while read -r name; do
             [[ "$name" == "$live" ]] && break
-            [[ -e "$RELEASES_DIR/$name/$BAD_MARK" ]] || target="$name"
+            [[ -e "$SITE_DIR/$name/$BAD_MARK" ]] || target="$name"
         done < <(releases)
         [[ -n "$target" ]] || die "There is no older release to go back to."
     fi
 
-    step "Switching $PROJECT: $live -> $target"
+    step "Switching $live -> $target"
     switch_to "$target"
-    rm -f -- "${RELEASES_DIR:?}/${target:?}/${BAD_MARK:?}"
+    rm -f -- "${SITE_DIR:?}/${target:?}/${BAD_MARK:?}"
     # Only going back means the live release was bad; going forward does not.
     if [[ "$(releases | grep -Fx -e "$live" -e "$target" | sed -n 1p)" == "$target" ]]; then
-        touch -- "$RELEASES_DIR/$live/$BAD_MARK"
+        touch -- "$SITE_DIR/$live/$BAD_MARK"
     fi
     reload_services
     record "ROLLBACK $live -> $target"
@@ -198,18 +202,18 @@ rollback_release() {
     step "Health check"
     site_is_healthy || die "$target is live but NOT healthy. Check the logs now."
     warn "Only code was rolled back. Database migrations were not undone."
-    printf '\nDONE. Live release of %s: %s\n' "$PROJECT" "$target"
+    printf '\nDONE. Live release: %s\n' "$target"
 }
 
 list_releases() {
     local live name note
-    [[ -L "$APP_PATH" ]] || die "$PROJECT is not converted yet. Run: sudo deploy:init --project=$PROJECT"
+    [[ -L "$APP_PATH" ]] || die "$APP_PATH is not a symlink yet. Run: sudo deploy:init"
     live="$(live_release)"
     while read -r name; do
         note=""
-        if [[ -e "$RELEASES_DIR/$name/$BAD_MARK" ]]; then note="(rolled back)"; fi
+        if [[ -e "$SITE_DIR/$name/$BAD_MARK" ]]; then note="(rolled back)"; fi
         if [[ "$name" == "$live" ]]; then note="<- live"; fi
         printf '%-28s %-48s %s\n' "$name" \
-            "$(cat "$RELEASES_DIR/$name/REVISION" 2>/dev/null || echo 'original folder')" "$note"
+            "$(cat "$SITE_DIR/$name/REVISION" 2>/dev/null || echo 'original folder')" "$note"
     done < <(releases)
 }
